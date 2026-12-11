@@ -2,16 +2,17 @@ name: DevSecOps CI & GitOps Update
 
 on:
   push:
-    branches: [ "main" ]
+    branches:
+      - main
     paths:
       - 'backend/**'
       - 'frontend/**'
       - '.github/workflows/**'
+
 env:
   REGISTRY: ghcr.io
   BACKEND_IMAGE: ghcr.io/abhishek85607/3tier-backend
   FRONTEND_IMAGE: ghcr.io/abhishek85607/3tier-frontend
-
 
 jobs:
   security-and-build:
@@ -19,54 +20,68 @@ jobs:
     permissions:
       contents: read
       packages: write
+
     steps:
-      - name: checkout App Repository
+      - name: Checkout App Repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
       - name: Secret Scanning with Gitleaks
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build Backend & Frotend Images 
+
+      - name: Build Backend & Frontend Images
+        id: build
         run: |
-          IMAGE_TAG=${GITHUB_SHA: :7}
+          IMAGE_TAG=${GITHUB_SHA::7}
+          echo "IMAGE_TAG=$IMAGE_TAG" >> $GITHUB_OUTPUT
           docker build -t ${{ env.BACKEND_IMAGE }}:$IMAGE_TAG ./backend
           docker build -t ${{ env.FRONTEND_IMAGE }}:$IMAGE_TAG ./frontend
 
-      - name: Trivy Vulner Scan (backend)
+      - name: Trivy Vulnerability Scan (Backend)
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: 'ghcr.io/abhishek85607/3tier-backend:${{ github.sha }}'
-          scan-type: 'image'
-          format: 'table'
-          exit-code: '0'
-          serverity: 'CRITICAL,HIGH'
-        continue-on-error: true
-
-      - name: Trivy Vuler Scan (frontend)
-        uses: aquasecrity/trivy-action@master
-        with:
-          image-ref: 'ghcr.io/abhishek85607/3tier-frontend:${{ github.sha }}'
+          image-ref: 'ghcr.io/abhishek85607/3tier-backend:${{ steps.build.outputs.IMAGE_TAG }}'
           scan-type: 'image'
           format: 'table'
           exit-code: '0'
           severity: 'CRITICAL,HIGH'
         continue-on-error: true
 
-     - name: Push Images to GHCR
-       run: |
-          IMAGE-TAG=${GITHUB_SHA: :7}
-         docker push ${{ env.BACKEND_IMAGE }}:$IMAGE_TAG
-         docker push ${{ env.FRONTEND_IMAGE }}:$IMAGE_TAG
-    - name: Update gitOps Manifest repo
-      run: |
-        IMAGE_TAG=${GITHUB_SHA: :7}
-        git clone https://x-access-token:${{ secrets.GITOPS_TOKEN }}@github.com/abhishek856073tier-gitops-config.git
+      - name: Trivy Vulnerability Scan (Frontend)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'ghcr.io/abhishek85607/3tier-frontend:${{ steps.build.outputs.IMAGE_TAG }}'
+          scan-type: 'image'
+          format: 'table'
+          exit-code: '0'
+          severity: 'CRITICAL,HIGH'
+        continue-on-error: true
 
+      - name: Push Images to GHCR
+        run: |
+          IMAGE_TAG=${{ steps.build.outputs.IMAGE_TAG }}
+          docker push ${{ env.BACKEND_IMAGE }}:$IMAGE_TAG
+          docker push ${{ env.FRONTEND_IMAGE }}:$IMAGE_TAG
+
+      - name: Update GitOps Manifest Repo
+        run: |
+          IMAGE_TAG=${{ steps.build.outputs.IMAGE_TAG }}
+          git clone https://x-access-token:${{ secrets.GITOPS_TOKEN }}@github.com/abhishek85607/3tier-gitops-config.git
+          cd 3tier-gitops-config
+          sed -i "s|ghcr.io/abhishek85607/3tier-backend:.*|ghcr.io/abhishek85607/3tier-backend:$IMAGE_TAG|g" values.yaml
+          sed -i "s|ghcr.io/abhishek85607/3tier-frontend:.*|ghcr.io/abhishek85607/3tier-frontend:$IMAGE_TAG|g" values.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add values.yaml
+          git commit -m "chore(gitops): bump image tags to $IMAGE_TAG" || echo "No changes to commit"
+          git push
