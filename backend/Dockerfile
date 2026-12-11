@@ -12,3 +12,4 @@ RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 USER appuser 
 EXPOSE 5000
 CMD ["node","server.js"]
+LABEL org.opencontainers.image.source="https://github.com/abhishek85607/3tier-devops-app"
