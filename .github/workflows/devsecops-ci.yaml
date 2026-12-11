@@ -2,8 +2,7 @@ name: DevSecOps CI & GitOps Update
 
 on:
   push:
-    branches:
-      - main
+    branches: [ "main" ]
     paths:
       - 'backend/**'
       - 'frontend/**'
@@ -28,9 +27,8 @@ jobs:
           fetch-depth: 0
 
       - name: Secret Scanning with Gitleaks
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/path" zricethezav/gitleaks:latest detect --source="/path" --verbose --redact
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -40,42 +38,30 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build Backend & Frontend Images
-        id: build
         run: |
           IMAGE_TAG=${GITHUB_SHA::7}
-          echo "IMAGE_TAG=$IMAGE_TAG" >> $GITHUB_OUTPUT
           docker build -t ${{ env.BACKEND_IMAGE }}:$IMAGE_TAG ./backend
           docker build -t ${{ env.FRONTEND_IMAGE }}:$IMAGE_TAG ./frontend
 
       - name: Trivy Vulnerability Scan (Backend)
-        uses: aquasecurity/trivy-action@master
-        with:
-          image-ref: 'ghcr.io/abhishek85607/3tier-backend:${{ steps.build.outputs.IMAGE_TAG }}'
-          scan-type: 'image'
-          format: 'table'
-          exit-code: '0'
-          severity: 'CRITICAL,HIGH'
-        continue-on-error: true
+        run: |
+          IMAGE_TAG=${GITHUB_SHA::7}
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --severity CRITICAL,HIGH --exit-code 0 ${{ env.BACKEND_IMAGE }}:$IMAGE_TAG
 
       - name: Trivy Vulnerability Scan (Frontend)
-        uses: aquasecurity/trivy-action@master
-        with:
-          image-ref: 'ghcr.io/abhishek85607/3tier-frontend:${{ steps.build.outputs.IMAGE_TAG }}'
-          scan-type: 'image'
-          format: 'table'
-          exit-code: '0'
-          severity: 'CRITICAL,HIGH'
-        continue-on-error: true
+        run: |
+          IMAGE_TAG=${GITHUB_SHA::7}
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --severity CRITICAL,HIGH --exit-code 0 ${{ env.FRONTEND_IMAGE }}:$IMAGE_TAG
 
       - name: Push Images to GHCR
         run: |
-          IMAGE_TAG=${{ steps.build.outputs.IMAGE_TAG }}
+          IMAGE_TAG=${GITHUB_SHA::7}
           docker push ${{ env.BACKEND_IMAGE }}:$IMAGE_TAG
           docker push ${{ env.FRONTEND_IMAGE }}:$IMAGE_TAG
 
       - name: Update GitOps Manifest Repo
         run: |
-          IMAGE_TAG=${{ steps.build.outputs.IMAGE_TAG }}
+          IMAGE_TAG=${GITHUB_SHA::7}
           git clone https://x-access-token:${{ secrets.GITOPS_TOKEN }}@github.com/abhishek85607/3tier-gitops-config.git
           cd 3tier-gitops-config
           sed -i "s|ghcr.io/abhishek85607/3tier-backend:.*|ghcr.io/abhishek85607/3tier-backend:$IMAGE_TAG|g" values.yaml
